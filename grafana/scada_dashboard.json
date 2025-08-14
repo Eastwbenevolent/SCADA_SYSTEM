@@ -1,0 +1,152 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "Tank1 Level (%)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "query": "from(bucket:\"scada\") |> range(start: -30m) |> filter(fn: (r) => r._measurement == \"tank\" and r._field == \"level\")",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUX}"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Boiler Temperature (°C)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "targets": [
+        {
+          "query": "from(bucket:\"scada\") |> range(start: -30m) |> filter(fn: (r) => r._measurement == \"boiler\" and r._field == \"temperature\")",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUX}"
+          }
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Pump State",
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "query": "from(bucket:\"scada\") |> range(start: -5m) |> filter(fn: (r) => r._measurement == \"actuator\" and r._field == \"pump_state\") |> last()",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUX}"
+          }
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Valve Position (%)",
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 6,
+        "y": 8
+      },
+      "targets": [
+        {
+          "query": "from(bucket:\"scada\") |> range(start: -5m) |> filter(fn: (r) => r._measurement == \"actuator\" and r._field == \"valve_pos\") |> last()",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUX}"
+          }
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Alarm: Low Level",
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 12,
+        "y": 8
+      },
+      "targets": [
+        {
+          "query": "from(bucket:\"scada\") |> range(start: -5m) |> filter(fn: (r) => r._measurement == \"alarm\" and r._field == \"lowlevel\") |> last()",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUX}"
+          }
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Alarm: Overheat",
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 8
+      },
+      "targets": [
+        {
+          "query": "from(bucket:\"scada\") |> range(start: -5m) |> filter(fn: (r) => r._measurement == \"alarm\" and r._field == \"overheat\") |> last()",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${DS_INFLUX}"
+          }
+        }
+      ]
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": [
+    "scada",
+    "sim"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "DS_INFLUX",
+        "label": "InfluxDB",
+        "type": "datasource",
+        "query": "influxdb",
+        "current": {
+          "text": "Select data source",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "SCADA Simulator Dashboard",
+  "version": 1
+}

@@ -1,0 +1,386 @@
+[
+    {
+        "id": "tab1",
+        "type": "tab",
+        "label": "SCADA Sim - Option 1",
+        "disabled": false,
+        "info": "Internal simulator for tank level and boiler temperature."
+    },
+    {
+        "id": "mqtt_broker",
+        "type": "mqtt-broker",
+        "name": "local-broker",
+        "broker": "mosquitto",
+        "port": "1883",
+        "clientid": "nodered-sim",
+        "usetls": false,
+        "protocolVersion": "4",
+        "keepalive": "60",
+        "cleansession": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthPayload": "",
+        "closeTopic": "",
+        "closeQos": "0",
+        "closePayload": "",
+        "willTopic": "",
+        "willQos": "0",
+        "willPayload": ""
+    },
+    {
+        "id": "inj1",
+        "type": "inject",
+        "z": "tab1",
+        "name": "tick 1s",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "1",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 100,
+        "wires": [
+            [
+                "fn_sim"
+            ]
+        ]
+    },
+    {
+        "id": "fn_sim",
+        "type": "function",
+        "z": "tab1",
+        "name": "plant-sim",
+        "func": "// Simple internal simulation for a tank and boiler with basic control\n// State in flow context\nconst dt = 1.0; // seconds per tick\n\nlet st = flow.get(\"state\") || {\n    // Tank\n    tank_level: 50.0,     // percent\n    tank_setpoint: 60.0,  // percent\n    pump_state: 0,        // 0/1\n    valve_pos: 50.0,      // percent\n    // Boiler\n    boiler_temp: 40.0,    // deg C\n    boiler_setpoint: 60.0,// deg C\n    heater_state: 0,      // 0/1\n    // PI control accumulators\n    ei_tank: 0.0,\n    ei_boiler: 0.0\n};\n\n// Read external commands from context (set by MQTT IN)\nlet cmd = flow.get(\"cmd\") || {\n    pump_cmd: null,         // 0/1 or null\n    valve_cmd: null,        // 0..100 or null\n    tank_sp_cmd: null,      // 0..100 or null\n    boiler_sp_cmd: null,    // deg C\n    heater_cmd: null        // 0/1\n};\n\n// Apply setpoint commands if present\nif (cmd.tank_sp_cmd !== null) { st.tank_setpoint = Math.max(0, Math.min(100, cmd.tank_sp_cmd)); }\nif (cmd.boiler_sp_cmd !== null) { st.boiler_setpoint = Math.max(0, Math.min(120, cmd.boiler_sp_cmd)); }\nif (cmd.valve_cmd !== null) { st.valve_pos = Math.max(0, Math.min(100, cmd.valve_cmd)); }\nif (cmd.pump_cmd !== null) { st.pump_state = cmd.pump_cmd ? 1 : 0; }\nif (cmd.heater_cmd !== null) { st.heater_state = cmd.heater_cmd ? 1 : 0; }\n\n// --- Tank dynamics ---\n// Inflow with noise (affected by pump state); Outflow proportional to valve opening\nconst inflow_base = 8.0;        // %/s when pump ON\nconst inflow_noise = (Math.random()-0.5) * 1.0;  // noise\nconst inflow = st.pump_state ? (inflow_base + inflow_noise) : 0.5 + 0.2*(Math.random());\nconst outflow = 0.06 * st.valve_pos; // %/s\n\nlet dlevel = (inflow - outflow) * dt;\nst.tank_level = Math.max(0, Math.min(100, st.tank_level + dlevel));\n\n// Simple ON/OFF control with deadband if no pump command is given\nconst deadband = 2.0;\nif (cmd.pump_cmd === null) {\n    if (st.tank_level < st.tank_setpoint - deadband) st.pump_state = 1;\n    if (st.tank_level > st.tank_setpoint + deadband) st.pump_state = 0;\n}\n\n// --- Boiler dynamics ---\n// Heat input when heater ON; cooling proportional to delta with ambient\nconst ambient = 25.0;\nconst heat_gain = 1.8; // °C/s\nconst cooling = 0.03 * (st.boiler_temp - ambient);\nlet dtemp = (st.heater_state ? heat_gain : 0) - cooling;\nst.boiler_temp = Math.max(ambient, st.boiler_temp + dtemp*dt);\n\n// Simple ON/OFF heater control if no explicit command\nif (cmd.heater_cmd === null) {\n    if (st.boiler_temp < st.boiler_setpoint - 1.0) st.heater_state = 1;\n    if (st.boiler_temp > st.boiler_setpoint + 1.0) st.heater_state = 0;\n}\n\n// Alarms\nconst lowLevel = st.tank_level < 10.0;\nconst overHeat = st.boiler_temp > 80.0;\n\n// Persist state and clear one-shot commands\nflow.set(\"state\", st);\nflow.set(\"cmd\", {\n    pump_cmd: null, valve_cmd: null, tank_sp_cmd: null, boiler_sp_cmd: null, heater_cmd: null\n});\n\n// Build multiple outputs\n// 1st output: array of MQTT telemetry messages\n// 2nd output: one message with Influx line protocol batch\nlet mqttMsgs = [];\nmqttMsgs.push({topic:\"plant/tank1/level\", payload: Number(st.tank_level.toFixed(2))});\nmqttMsgs.push({topic:\"plant/boiler1/temp\", payload: Number(st.boiler_temp.toFixed(2))});\nmqttMsgs.push({topic:\"plant/pump1/state\", payload: st.pump_state});\nmqttMsgs.push({topic:\"plant/valve1/pos\", payload: Number(st.valve_pos.toFixed(1))});\nmqttMsgs.push({topic:\"plant/alarm/lowlevel\", payload: lowLevel?1:0});\nmqttMsgs.push({topic:\"plant/alarm/overheat\", payload: overHeat?1:0});\n\n// Influx batch line protocol\nconst ts = Math.floor(new Date().getTime()/1000); // seconds\nlet lines = [];\nlines.push(`tank level=${st.tank_level.toFixed(3)},setpoint=${st.tank_setpoint.toFixed(3)} ${ts}`);\nlines.push(`boiler temperature=${st.boiler_temp.toFixed(3)},setpoint=${st.boiler_setpoint.toFixed(3)} ${ts}`);\nlines.push(`actuator pump_state=${st.pump_state}i,valve_pos=${st.valve_pos.toFixed(1)} ${ts}`);\nlines.push(`alarm lowlevel=${lowLevel?1:0}i,overheat=${overHeat?1:0}i ${ts}`);\n\nreturn [mqttMsgs, [{ payload: lines.join(\"\\n\") }]];",
+        "outputs": 2,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 330,
+        "y": 100,
+        "wires": [
+            [
+                "mqtt_out1",
+                "mqtt_out2",
+                "mqtt_out3",
+                "mqtt_out4",
+                "mqtt_out5",
+                "mqtt_out6"
+            ],
+            [
+                "fn_line"
+            ]
+        ]
+    },
+    {
+        "id": "mqtt_out1",
+        "type": "mqtt out",
+        "z": "tab1",
+        "name": "level",
+        "topic": "plant/tank1/level",
+        "qos": "0",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_broker",
+        "x": 620,
+        "y": 40,
+        "wires": []
+    },
+    {
+        "id": "mqtt_out2",
+        "type": "mqtt out",
+        "z": "tab1",
+        "name": "temp",
+        "topic": "plant/boiler1/temp",
+        "qos": "0",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_broker",
+        "x": 620,
+        "y": 80,
+        "wires": []
+    },
+    {
+        "id": "mqtt_out3",
+        "type": "mqtt out",
+        "z": "tab1",
+        "name": "pump",
+        "topic": "plant/pump1/state",
+        "qos": "0",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_broker",
+        "x": 620,
+        "y": 120,
+        "wires": []
+    },
+    {
+        "id": "mqtt_out4",
+        "type": "mqtt out",
+        "z": "tab1",
+        "name": "valve",
+        "topic": "plant/valve1/pos",
+        "qos": "0",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_broker",
+        "x": 620,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "mqtt_out5",
+        "type": "mqtt out",
+        "z": "tab1",
+        "name": "lowlevel",
+        "topic": "plant/alarm/lowlevel",
+        "qos": "0",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_broker",
+        "x": 630,
+        "y": 200,
+        "wires": []
+    },
+    {
+        "id": "mqtt_out6",
+        "type": "mqtt out",
+        "z": "tab1",
+        "name": "overheat",
+        "topic": "plant/alarm/overheat",
+        "qos": "0",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_broker",
+        "x": 630,
+        "y": 240,
+        "wires": []
+    },
+    {
+        "id": "fn_line",
+        "type": "function",
+        "z": "tab1",
+        "name": "toLineProtocol",
+        "func": "// Prepare HTTP request to InfluxDB v2\nconst urlBase = env.get(\"INFLUX_URL\") || \"http://influxdb:8086\";\nconst org = env.get(\"INFLUX_ORG\") || \"lab\";\nconst bucket = env.get(\"INFLUX_BUCKET\") || \"scada\";\nconst token = env.get(\"INFLUX_TOKEN\") || \"admintoken-123456\";\n\nconst url = `${urlBase}/api/v2/write?org=${org}&bucket=${bucket}&precision=s`;\n\nmsg.headers = {\n    \"Authorization\": \"Token \" + token,\n    \"Content-Type\": \"text/plain; charset=utf-8\"\n};\nmsg.method = \"POST\";\nmsg.url = url;\n// msg.payload already contains line protocol from previous node\nreturn msg;",
+        "outputs": 1,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 560,
+        "y": 300,
+        "wires": [
+            [
+                "http_influx",
+                "dbg1"
+            ]
+        ]
+    },
+    {
+        "id": "http_influx",
+        "type": "http request",
+        "z": "tab1",
+        "name": "write to Influx",
+        "method": "use",
+        "ret": "txt",
+        "paytoqs": "ignore",
+        "url": "",
+        "tls": "",
+        "persist": false,
+        "proxy": "",
+        "authType": "",
+        "x": 770,
+        "y": 300,
+        "wires": [
+            [
+                "dbg2"
+            ]
+        ]
+    },
+    {
+        "id": "dbg1",
+        "type": "debug",
+        "z": "tab1",
+        "name": "line protocol",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 770,
+        "y": 340,
+        "wires": []
+    },
+    {
+        "id": "dbg2",
+        "type": "debug",
+        "z": "tab1",
+        "name": "influx resp",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "statusCode",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 970,
+        "y": 300,
+        "wires": []
+    },
+    {
+        "id": "mqtt_in1",
+        "type": "mqtt in",
+        "z": "tab1",
+        "name": "pump_cmd",
+        "topic": "plant/pump1/cmd",
+        "qos": "0",
+        "datatype": "auto",
+        "broker": "mqtt_broker",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 140,
+        "y": 200,
+        "wires": [
+            [
+                "fn_cmd"
+            ]
+        ]
+    },
+    {
+        "id": "mqtt_in2",
+        "type": "mqtt in",
+        "z": "tab1",
+        "name": "valve_cmd",
+        "topic": "plant/valve1/cmd",
+        "qos": "0",
+        "datatype": "auto",
+        "broker": "mqtt_broker",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 140,
+        "y": 240,
+        "wires": [
+            [
+                "fn_cmd"
+            ]
+        ]
+    },
+    {
+        "id": "mqtt_in3",
+        "type": "mqtt in",
+        "z": "tab1",
+        "name": "tank_sp",
+        "topic": "plant/tank1/setpoint",
+        "qos": "0",
+        "datatype": "auto",
+        "broker": "mqtt_broker",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 140,
+        "y": 280,
+        "wires": [
+            [
+                "fn_cmd"
+            ]
+        ]
+    },
+    {
+        "id": "mqtt_in4",
+        "type": "mqtt in",
+        "z": "tab1",
+        "name": "boiler_sp",
+        "topic": "plant/boiler1/setpoint",
+        "qos": "0",
+        "datatype": "auto",
+        "broker": "mqtt_broker",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 140,
+        "y": 320,
+        "wires": [
+            [
+                "fn_cmd"
+            ]
+        ]
+    },
+    {
+        "id": "mqtt_in5",
+        "type": "mqtt in",
+        "z": "tab1",
+        "name": "heater_cmd",
+        "topic": "plant/boiler1/heater_cmd",
+        "qos": "0",
+        "datatype": "auto",
+        "broker": "mqtt_broker",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 140,
+        "y": 360,
+        "wires": [
+            [
+                "fn_cmd"
+            ]
+        ]
+    },
+    {
+        "id": "fn_cmd",
+        "type": "function",
+        "z": "tab1",
+        "name": "apply-cmd",
+        "func": "let c = flow.get(\"cmd\") || {\n    pump_cmd:null, valve_cmd:null, tank_sp_cmd:null, boiler_sp_cmd:null, heater_cmd:null\n};\nswitch (msg.topic) {\n    case \"plant/pump1/cmd\":\n        c.pump_cmd = Number(msg.payload) ? 1 : 0; break;\n    case \"plant/valve1/cmd\":\n        c.valve_cmd = Number(msg.payload); break;\n    case \"plant/tank1/setpoint\":\n        c.tank_sp_cmd = Number(msg.payload); break;\n    case \"plant/boiler1/setpoint\":\n        c.boiler_sp_cmd = Number(msg.payload); break;\n    case \"plant/boiler1/heater_cmd\":\n        c.heater_cmd = Number(msg.payload) ? 1 : 0; break;\n}\nflow.set(\"cmd\", c);\nreturn null; // no downstream",
+        "outputs": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 360,
+        "y": 280,
+        "wires": []
+    }
+]
